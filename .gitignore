@@ -29,3 +29,6 @@ tools/*.png
 _itest*/
 _install*/
 _[0-9a-f]*-[0-9a-f]*-[0-9a-f]*-[0-9a-f]*-[0-9a-f]*
+
+# 临时探测目录
+.probe-*/
