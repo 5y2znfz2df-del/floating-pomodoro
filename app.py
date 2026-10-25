@@ -2,7 +2,7 @@
 悬浮番茄钟 · Floating Pomodoro
 =============================
 
-一个常驻置顶、可拖动的小窗口番茄钟，界面走「液态玻璃」风格，
+一个常驻置顶、可拖动的小窗口番茄钟，界面走「磨砂玻璃」风格，
 闲置 5 秒自动缩到屏幕右边缘，只留一条圆角小黑条。
 
 特性
@@ -69,23 +69,38 @@ ANIM_FADE_MS = 140   # 面板淡入淡出的时长
 COLOR_BREAK = "#30D158"
 
 # 玻璃材质：8 位色值是 #AARRGGBB，前两位是透明度
+#
+# 磨砂玻璃（frosted glass）怎么做的：
+#   1) **背景模糊靠 Flet 的 Container.blur**（Flutter 的实时高斯模糊）。
+#      Windows 自带的 DWM 亚克力/Mica 对 Flutter 窗口**不生效**——Flutter 自己
+#      合成画面，材质层会被画布挡住，只能看到一层死板的半透明色。
+#      实测对比见 tools/glass_lab.py：A（DWM 材质）死板，B（blur）才有通透感。
+#   2) **厚度靠 BoxShadow 内阴影**：spread_radius 为负，在卡片内侧压一圈暗边，
+#      边缘再叠 1px 高光描边 —— 这是磨砂玻璃最关键的一层。
+#   3) 面板底色只留极淡的一层染色，颜色本身不负责模糊。
 GLASS = {
     "dark": {
-        "panel": "#9E1C1C1E",        # 半透明面板，配合系统模糊就是毛玻璃
-        "edge": "#30FFFFFF",         # 1px 高光描边
-        "sheen": "#14FFFFFF",        # 顶部一道渐变高光
+        "panel": "#26FFFFFF",        # 极淡染色层，模糊交给 blur
+        "edge": "#8CFFFFFF",         # 1px 边缘高光（镜面反射）
+        "sheen": "#40FFFFFF",        # 顶部渐变反光
+        "rim": "#33000000",          # 顶部内侧压暗，做出厚度
+        "inner": "#7A000000",        # 内阴影（玻璃内侧的暗边）
+        "blur": 20,                  # 背景模糊半径
         "text": "#F5F5F7",
-        "sub": "#9A9AA0",
+        "sub": "#B4B4BA",
         "accent": "#0A84FF",
-        "bar_bg": "#3A3A3C",
+        "bar_bg": "#5A5A5E",
         "strip": "#E6111113",        # 收起后的黑条
     },
     "light": {
-        "panel": "#B8FFFFFF",
-        "edge": "#40FFFFFF",
-        "sheen": "#26FFFFFF",
+        "panel": "#38FFFFFF",
+        "edge": "#B4FFFFFF",
+        "sheen": "#66FFFFFF",
+        "rim": "#1F000000",
+        "inner": "#5C000000",
+        "blur": 18,
         "text": "#1D1D1F",
-        "sub": "#6E6E73",
+        "sub": "#5E5E63",
         "accent": "#0071E3",
         "bar_bg": "#D8D8DD",
         "strip": "#E61A1A1C",
@@ -274,7 +289,13 @@ class PomodoroApp:
     async def _apply_glass(self) -> None:
         """窗口真正显示出来之后再挂毛玻璃，太早拿不到句柄。"""
         await asyncio.sleep(1.2)
-        info = win_effects.apply_glass(APP_TITLE, tint=(18, 18, 20), alpha=132)
+        info = win_effects.apply_frosted_glass(
+            APP_TITLE,
+            tint=(18, 18, 20),
+            alpha=132,
+            backdrop=win_effects.DWMWA_SYSTEMBACKDROP_TYPE_MICA_ALT,
+            border_color=0x40FFFFFF,
+        )
         print(f"[pomodoro] glass = {info}", flush=True)
         self._hwnd = info.get("hwnd") or 0
         # 纯展示窗口，去掉输入法关联，否则按 P 会弹中文候选框
@@ -426,9 +447,33 @@ class PomodoroApp:
 
         self._expanded_body = body   # 收起后展开时直接复用同一棵控件树
 
+        # 玻璃的"厚度"：在内容层下方再叠一圈内侧压暗 + 顶部反光，
+        # 这是让窗口看起来像一块有厚度的玻璃、而不是一层薄膜的关键。
+        self.rim = ft.Container(
+            height=2,
+            gradient=ft.LinearGradient(
+                begin=ft.alignment.top_center,
+                end=ft.alignment.bottom_center,
+                colors=[GLASS["dark"]["rim"], "#00000000"],
+            ),
+            border_radius=ft.border_radius.only(top_left=14, top_right=14),
+        )
+
         self.root = ft.Container(
-            content=body,
+            content=ft.Stack(
+                controls=[self.rim, body],
+                expand=True,
+            ),
             bgcolor=GLASS["dark"]["panel"],
+            # 背景模糊：Flutter 的实时高斯模糊，磨砂玻璃的通透感全靠它
+            blur=GLASS["dark"]["blur"],
+            # 内阴影：spread 为负 = 在内侧压一圈暗边，做出玻璃的厚度
+            shadow=ft.BoxShadow(
+                blur_radius=28,
+                spread_radius=-8,
+                color=GLASS["dark"]["inner"],
+                offset=ft.Offset(0, 8),
+            ),
             border=ft.border.all(1, GLASS["dark"]["edge"]),
             border_radius=14,
             clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
@@ -469,10 +514,22 @@ class PomodoroApp:
         self.page.theme_mode = ft.ThemeMode.DARK if self.dark else ft.ThemeMode.LIGHT
         self.root.bgcolor = c["panel"]
         self.root.border = ft.border.all(1, c["edge"])
+        self.root.blur = c["blur"]
+        self.root.shadow = ft.BoxShadow(
+            blur_radius=28,
+            spread_radius=-8,
+            color=c["inner"],
+            offset=ft.Offset(0, 8),
+        )
         self.sheen.gradient = ft.LinearGradient(
             begin=ft.alignment.top_center,
             end=ft.alignment.bottom_center,
             colors=[c["sheen"], "#00000000"],
+        )
+        self.rim.gradient = ft.LinearGradient(
+            begin=ft.alignment.top_center,
+            end=ft.alignment.bottom_center,
+            colors=[c["rim"], "#00000000"],
         )
 
         self.title_text.color = c["sub"]

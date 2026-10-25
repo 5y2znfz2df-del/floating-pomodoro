@@ -34,6 +34,10 @@ __all__ = [
     "enable_acrylic_state",
     "enable_rounded_corners",
     "set_backdrop",
+    "set_border_color",
+    "set_caption_color",
+    "apply_frosted_glass",
+    "apply_liquid_glass",   # 旧名别名，已弃用，等同 apply_frosted_glass
     "set_click_through",
     "is_click_through",
     "disable_ime",
@@ -53,8 +57,17 @@ WCA_ACCENT_POLICY = 19
 # DwmSetWindowAttribute 的两个属性编号
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_SYSTEMBACKDROP_TYPE = 38
+DWMWA_BORDER_COLOR = 34
+DWMWA_CAPTION_COLOR = 35
 
 DWMWCP_ROUND = 2
+
+# DWMWA_SYSTEMBACKDROP_TYPE 的取值
+DWMWA_SYSTEMBACKDROP_TYPE_DEFAULT = 0     # 不设置
+DWMWA_SYSTEMBACKDROP_TYPE_MAINWINDOW = 5  # MainWindow（Win11 24H2+ 的新式背景）
+DWMWA_SYSTEMBACKDROP_TYPE_MICA = 2
+DWMWA_SYSTEMBACKDROP_TYPE_ACRYLIC = 3
+DWMWA_SYSTEMBACKDROP_TYPE_MICA_ALT = 4
 
 
 class _ACCENT_POLICY(ctypes.Structure):
@@ -459,10 +472,12 @@ def set_backdrop(hwnd: int, kind: int = 3) -> bool:
     失败行为:
         静默返回 ``False``。
 
-    警告:
-        **不要和 :func:`make_frameless` 一起用**。给无边框窗口设置 backdrop 时，
-        Windows 会顺手把原生标题栏画回来，和去边框效果冲突（本项目实测踩过）。
-        想要玻璃质感请用 :func:`enable_acrylic`。
+    注意:
+        早期版本这里写着「会和 frameless 冲突、把标题栏画回来」。
+        在 Windows 11 22H1+ 上重新实测（26H1 / build 28000）：
+        **先摘掉 ``WS_CAPTION`` 再设 backdrop，标题栏不会被画回来**，
+        两者的先后顺序是关键 —— 摘边框在前，设材质在后。
+        想要更完整的磨砂效果，用 :func:`apply_frosted_glass`。
     """
     if not IS_WINDOWS or not hwnd:
         return False
@@ -478,6 +493,152 @@ def set_backdrop(hwnd: int, kind: int = 3) -> bool:
         return hr == 0
     except Exception:
         return False
+
+
+def set_border_color(hwnd: int, color: int = 0x30FFFFFF) -> bool:
+    """设置窗口边框颜色（Windows 11 20H1+ 的 DWMWA_BORDER_COLOR）。
+
+    这是磨砂玻璃边缘那道**镜面高光**的来源：DWM 会在窗口轮廓画一圈 1px 的
+    描边，颜色由你给。给一个半透明白色（``0x30FFFFFF``）就是玻璃的受光边，
+    给 ``0x00000000`` 可以完全去掉描边。
+
+    参数:
+        hwnd: 窗口句柄。
+        color: ``COLORREF`` 格式的整数，``0x00BBGGRR``（注意是 BGR，不是 RGB）。
+            常用值：``0x30FFFFFF`` 半透明白、``0x00000000`` 透明、``0xFFFFFFFF`` 全白。
+
+    返回:
+        成功返回 ``True``，失败返回 ``False``。
+
+    失败行为:
+        静默返回 ``False``。Windows 10 上没有这个属性，会直接失败。
+
+    已验证:
+        Windows 11（26H1 / 28000）—— 与 backdrop 一起用，边缘出现细高光。
+    """
+    if not IS_WINDOWS or not hwnd:
+        return False
+    try:
+        dwm = ctypes.WinDLL("dwmapi")
+        value = wintypes.DWORD(color & 0xFFFFFFFF)
+        hr = dwm.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            DWMWA_BORDER_COLOR,
+            ctypes.byref(value),
+            ctypes.sizeof(value),
+        )
+        return hr == 0
+    except Exception:
+        return False
+
+
+def set_caption_color(hwnd: int, color: int = 0x00000000) -> bool:
+    """设置标题栏颜色（DWMWA_CAPTION_COLOR）。
+
+    做无边框窗口时基本用不到；但如果哪天想让原生标题栏透明又想保留按钮，
+    可以用它。配合 :func:`set_border_color` 一起做"只留一圈玻璃边"的自绘标题栏。
+
+    参数:
+        hwnd: 窗口句柄。
+        color: ``COLORREF`` 格式整数，``0x00BBGGRR``。
+
+    返回:
+        成功返回 ``True``，失败返回 ``False``。
+
+    失败行为:
+        静默返回 ``False``。
+    """
+    if not IS_WINDOWS or not hwnd:
+        return False
+    try:
+        dwm = ctypes.WinDLL("dwmapi")
+        value = wintypes.DWORD(color & 0xFFFFFFFF)
+        hr = dwm.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            DWMWA_CAPTION_COLOR,
+            ctypes.byref(value),
+            ctypes.sizeof(value),
+        )
+        return hr == 0
+    except Exception:
+        return False
+
+
+def apply_frosted_glass(
+    title: str,
+    tint: tuple[int, int, int] = (18, 18, 20),
+    alpha: int = 132,
+    backdrop: int = DWMWA_SYSTEMBACKDROP_TYPE_DEFAULT,
+    border_color: int = 0x40FFFFFF,
+) -> dict:
+    """磨砂玻璃（frosted glass）：无边框 + 圆角 + 背景模糊 + 边缘高光。
+
+    效果是「半透明 + 背景被模糊」，也就是 macOS 菜单栏那种**磨砂**质感。
+
+    注意它**不是**折射型的「液态玻璃」—— 那种要逐像素扭曲背景（Snell 定律），
+    在 Flutter 上做不到：引擎虽支持 ``FragmentShader`` / ``RuntimeShader``，
+    但 Flet 的 Python API 从不暴露它们（0.28 和 1.0.x 都查过），
+    DWM 材质层对 Flutter 窗口也只是"透"不"糊"。
+    所以这里只做磨砂，不做折射。
+
+    和 :func:`apply_glass` 的区别：这里走的是 **Windows 11 22H1+ 的
+    ``DWMWA_SYSTEMBACKDROP_TYPE``**（Mica / Acrylic / Mica Alt），
+    由 DWM 合成器自己画材质，配合一圈半透明描边，边缘会有真实的
+    受光高光 —— 比单纯盖一层半透明色板更接近 macOS 的磨砂质感。
+
+    参数:
+        title: 窗口标题，必须与 ``page.title`` 完全一致。
+        tint: 备用亚克力的底色（DWM backdrop 不可用时走老路）。
+        alpha: 备用亚克力的不透明度 0–255。
+        backdrop: ``2``=Mica、``3``=Acrylic、``4``=Mica Alt，
+            ``5``=MainWindow（Win11 24H2+ 的新式背景）。
+        border_color: 边缘高光颜色，``0x00BBGGRR``。
+
+    返回:
+        结果字典::
+
+            {"hwnd": 123, "frameless": True, "backdrop": True,
+             "border": True, "rounded": True, "acrylic": True}
+
+        ``backdrop`` 是 DWM 系统材质是否挂上；``acrylic`` 是老式亚克力兜底是否挂上。
+        两者至少有一个为 ``True`` 就有玻璃效果。
+
+    失败行为:
+        不抛异常。Win10 上 ``backdrop``/``border`` 会是 ``False``，
+        自动退回 ``enable_acrylic``，观感略差但不会没有玻璃。
+
+    已验证:
+        Windows 11（26H1 / 28000）—— backdrop / border / rounded 全部成功，
+        且 **不会**把原生标题栏画回来（与 frameless 兼容）。
+    """
+    hwnd = find_window(title)
+    result = {
+        "hwnd": hwnd,
+        "frameless": False,
+        "backdrop": False,
+        "border": False,
+        "rounded": False,
+        "acrylic": False,
+    }
+    if not hwnd:
+        return result
+
+    result["frameless"] = make_frameless(hwnd)
+    result["rounded"] = enable_rounded_corners(hwnd)
+
+    # 先试 DWM 系统材质（Win11 22H1+），这是最像苹果的一层
+    if backdrop:
+        result["backdrop"] = set_backdrop(hwnd, backdrop)
+    if result["backdrop"]:
+        result["border"] = set_border_color(hwnd, border_color)
+        # 材质层已经够"玻璃"了，不需要再叠老式亚克力
+        if not result["border"]:
+            # 描边失败就退回老路，至少保证有模糊
+            result["acrylic"] = enable_acrylic(hwnd, tint, alpha)
+    else:
+        result["acrylic"] = enable_acrylic(hwnd, tint, alpha)
+        result["border"] = set_border_color(hwnd, border_color)
+    return result
 
 
 def apply_glass(
@@ -520,3 +681,12 @@ def apply_glass(
     result["acrylic"] = enable_acrylic(hwnd, tint, alpha)
     result["rounded"] = enable_rounded_corners(hwnd)
     return result
+
+
+# --------------------------------------------------------------------------- #
+# 兼容别名
+# --------------------------------------------------------------------------- #
+# apply_liquid_glass 这个名字是早期起的，但它做出来的是**磨砂**（背景模糊），
+# 不是折射型的液态玻璃，容易误导，所以正式改名为 apply_frosted_glass。
+# 别名保留着，老代码不会报错。
+apply_liquid_glass = apply_frosted_glass
