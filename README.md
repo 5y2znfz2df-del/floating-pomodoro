@@ -131,7 +131,7 @@ winget install XiangFu.FloatingPomodoro
 ```
 
 winget 会校验官方清单里记录的哈希，装完还能 `winget upgrade` / `winget uninstall`。
-（清单已提交到 [microsoft/winget-pkgs #458843](https://github.com/microsoft/winget-pkgs/pull/458843)，审核通过后可用。）
+（清单已合并上架，见 [microsoft/winget-pkgs #458843](https://github.com/microsoft/winget-pkgs/pull/458843)，现在 `winget install` 直接可装。）
 
 ### 还是不想信任二进制
 
